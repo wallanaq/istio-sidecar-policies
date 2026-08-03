@@ -30,7 +30,7 @@ keycloak:
 	kubectl create namespace keycloak --dry-run=client -o yaml | kubectl apply -f -
 	@echo "==> [2/4] Creating realm ConfigMap from infra/keycloak/realm-export.json..."
 	kubectl create configmap keycloak-realm -n keycloak \
-		--from-file=realm-export.json=infra/keycloak/realm-export.json \
+		--from-file=realm-export.json=.keycloak/realm-export.json \
 		--dry-run=client -o yaml | kubectl apply -f -
 	@echo "==> [3/4] Applying Keycloak manifests..."
 	kubectl apply -k infra/kubernetes/keycloak
