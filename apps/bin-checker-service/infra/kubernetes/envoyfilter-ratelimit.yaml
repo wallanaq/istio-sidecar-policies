@@ -1,0 +1,54 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: bin-checker-service-ratelimit
+  namespace: bin-checker-service
+spec:
+  workloadSelector:
+    labels:
+      app: bin-checker-service
+  configPatches:
+    # Same anchor as tokenization-service (right after jwt_authn), kept
+    # consistent across both apps even though this one has no CUSTOM/OPA
+    # provider, so jwt_authn already runs first here — this insertion
+    # also happens to run before both RBAC filters on this app.
+    - applyTo: HTTP_FILTER
+      match:
+        context: SIDECAR_INBOUND
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.jwt_authn
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.ratelimit
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+            domain: bin_checker_service
+            failure_mode_deny: false
+            rate_limit_service:
+              transport_api_version: V3
+              grpc_service:
+                envoy_grpc:
+                  cluster_name: outbound|8081||ratelimit.ratelimit.svc.cluster.local
+                timeout: 0.25s
+    - applyTo: HTTP_ROUTE
+      match:
+        context: SIDECAR_INBOUND
+        routeConfiguration:
+          vhost:
+            name: "inbound|http|80"
+            route:
+              name: "default"
+      patch:
+        operation: MERGE
+        value:
+          route:
+            rate_limits:
+              - actions:
+                  - request_headers:
+                      header_name: x-client-id
+                      descriptor_key: client_id

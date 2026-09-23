@@ -11,6 +11,12 @@ spec:
     - issuer: "http://keycloak.keycloak.svc.cluster.local/realms/dev"
       jwksUri: "http://keycloak.keycloak.svc.cluster.local/realms/dev/protocol/openid-connect/certs"
       forwardOriginalToken: true
+      outputClaimToHeaders:
+        - header: x-client-id
+          claim: azp
     - issuer: "http://keycloak.k8s.orb.local/realms/dev"
       jwksUri: "http://keycloak.keycloak.svc.cluster.local/realms/dev/protocol/openid-connect/certs"
       forwardOriginalToken: true
+      outputClaimToHeaders:
+        - header: x-client-id
+          claim: azp

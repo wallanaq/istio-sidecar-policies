@@ -1,0 +1,25 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ratelimit-config
+  namespace: ratelimit
+data:
+  # One file per domain — the ratelimit service loads every *.yaml file
+  # under RUNTIME_ROOT/RUNTIME_SUBDIRECTORY/config/, and each file holds
+  # exactly one domain. The domain is what an EnvoyFilter's rate_limits
+  # route action references, so each app gets its own quota namespace
+  # while sharing this single service + Redis backend.
+  tokenization-service.yaml: |
+    domain: tokenization_service
+    descriptors:
+      - key: client_id
+        rate_limit:
+          unit: minute
+          requests_per_unit: 5
+  bin-checker-service.yaml: |
+    domain: bin_checker_service
+    descriptors:
+      - key: client_id
+        rate_limit:
+          unit: minute
+          requests_per_unit: 5

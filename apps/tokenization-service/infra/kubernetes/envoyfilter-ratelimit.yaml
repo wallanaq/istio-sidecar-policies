@@ -1,0 +1,60 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: EnvoyFilter
+metadata:
+  name: tokenization-service-ratelimit
+  namespace: tokenization-service
+spec:
+  workloadSelector:
+    labels:
+      app: tokenization-service
+  configPatches:
+    # Insert the global ratelimit filter right after jwt_authn — it is the
+    # only filter this depends on, since jwt_authn is what populates the
+    # x-client-id header (via RequestAuthentication.outputClaimToHeaders)
+    # that the descriptor below reads. On this app jwt_authn runs *after*
+    # ext_authz (OPA) in the generated chain because of the CUSTOM
+    # provider, so this does not save the OPA call for over-quota
+    # requests — it still keeps over-quota requests from ever reaching
+    # the application container.
+    - applyTo: HTTP_FILTER
+      match:
+        context: SIDECAR_INBOUND
+        listener:
+          filterChain:
+            filter:
+              name: envoy.filters.network.http_connection_manager
+              subFilter:
+                name: envoy.filters.http.jwt_authn
+      patch:
+        operation: INSERT_AFTER
+        value:
+          name: envoy.filters.http.ratelimit
+          typed_config:
+            "@type": type.googleapis.com/envoy.extensions.filters.http.ratelimit.v3.RateLimit
+            domain: tokenization_service
+            failure_mode_deny: false
+            rate_limit_service:
+              transport_api_version: V3
+              grpc_service:
+                envoy_grpc:
+                  cluster_name: outbound|8081||ratelimit.ratelimit.svc.cluster.local
+                timeout: 0.25s
+    # Attach the rate_limits action to the inbound route so every request
+    # builds a descriptor keyed by x-client-id.
+    - applyTo: HTTP_ROUTE
+      match:
+        context: SIDECAR_INBOUND
+        routeConfiguration:
+          vhost:
+            name: "inbound|http|80"
+            route:
+              name: "default"
+      patch:
+        operation: MERGE
+        value:
+          route:
+            rate_limits:
+              - actions:
+                  - request_headers:
+                      header_name: x-client-id
+                      descriptor_key: client_id

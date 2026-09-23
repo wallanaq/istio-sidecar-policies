@@ -22,6 +22,13 @@ An ALLOW policy means the default stance is **deny everything**. Only explicitly
 ### Centralized OPA as an ext_authz provider
 A single OPA instance in the `opa` namespace serves as an external authorization provider for Istio via the Envoy `ext_authz` gRPC protocol. Policies are bundled and stored in MinIO; OPA polls for updates every 30–60 seconds. Policy lifecycle is owned by each service — `tokenization-service` ships its own `.rego` bundle alongside its Kubernetes manifests.
 
+### Global rate limiting, keyed by client identity — not by pod
+A `local_ratelimit` filter keeps its token bucket in each sidecar's own memory, so with N replicas the effective limit becomes N× the configured value, and every pod counts independently. This lab instead wires Envoy's **global rate limit** filter, backed by a shared [`envoyproxy/ratelimit`](https://github.com/envoyproxy/ratelimit) service and Redis, so the quota is enforced correctly across every replica of a service.
+
+The key is client identity, not IP or pod: `RequestAuthentication.outputClaimToHeaders` promotes the already-verified `azp` claim (the Keycloak client_id) into an `x-client-id` header — no application code involved. An `EnvoyFilter` per app inserts the `ratelimit` HTTP filter right after `jwt_authn` (the only filter it depends on) and attaches a `rate_limits` route action that builds a descriptor from that header. A request over quota gets a `429` straight from the sidecar; the application container never sees it.
+
+The `ratelimit` service is shared by both apps but multi-tenant by design: its config is one YAML file per app (`domain: tokenization_service`, `domain: bin_checker_service`), each with its own `client_id` descriptor and limit. Because both domains write to the same Redis, cross-service traffic is naturally isolated by domain name — verified in this lab by watching `tokenization-service`'s call to `bin-checker-service` (it forwards the original token) get counted under its *own* separate key, not the caller's.
+
 ---
 
 ## Architecture
@@ -94,6 +101,18 @@ flowchart LR
     D -->|no| F["deny"]
 ```
 
+### Global rate limit flow (per `client_id`, shared across replicas)
+
+```mermaid
+flowchart LR
+    A["Request + JWT"] --> B["jwt_authn<br/>(verifies JWT, sets x-client-id from azp claim)"]
+    B --> C["ratelimit filter<br/>(sidecar)"]
+    C -->|"gRPC descriptor:<br/>domain + client_id"| D["ratelimit service"]
+    D <-->|"INCR / TTL"| E["Redis<br/>(shared, per-domain keys)"]
+    D -->|"OK"| F["request continues<br/>(RBAC / OPA / app)"]
+    D -->|"OVER_LIMIT"| G["429<br/>(app never sees it)"]
+```
+
 ---
 
 ## Prerequisites
@@ -118,7 +137,7 @@ No other tools need to be installed locally. OPA and MinIO CLI (`mc`) are invoke
 make infra
 ```
 
-This runs in order: `kubernetes` → `istio` → `keycloak` → `minio` → `opa`.
+This runs in order: `kubernetes` → `istio` → `keycloak` → `minio` → `opa` → `redis` → `ratelimit`.
 
 ### 2. Publish OPA policies
 
@@ -153,11 +172,19 @@ make clean   # stops and resets the OrbStack cluster
 | `make keycloak` | Deploy Keycloak and import the `dev` realm |
 | `make minio` | Deploy MinIO and create the `opa-bundles` bucket |
 | `make opa` | Deploy OPA |
+| `make redis` | Deploy Redis (shared backend for global rate limiting) |
+| `make ratelimit` | Deploy the `envoyproxy/ratelimit` service (depends on `redis`) |
 | `make deploy-tokenization-service` | Build image and apply manifests |
 | `make deploy-bin-checker-service` | Build image and apply manifests |
 | `make build-policies` | Run OPA tests and build bundle |
 | `make publish-policies` | Build bundle and upload to MinIO |
 | `make clean` | Reset the cluster |
+
+---
+
+## Continuous integration
+
+Each app has its own thin GitHub Actions workflow (`.github/workflows/<app>.yml`) that triggers on `push` to `main` when files under `apps/<app>/**` change. Both call a shared reusable workflow (`docker-build-push.yml`) that builds the image with Buildx and pushes it to `ghcr.io/wallanaq/<app>:latest`, using the repo's own `GITHUB_TOKEN` — no extra secrets required.
 
 ---
 
@@ -214,8 +241,10 @@ curl -s -X POST http://keycloak.k8s.orb.local/realms/dev/protocol/openid-connect
 
 | Component | Technology | Version |
 |---|---|---|
-| Service mesh | Istio | 1.30.1 |
+| Service mesh | Istio | 1.31.1 |
 | External authorization | OPA (opa-envoy-plugin) | `latest-envoy-static` |
+| Global rate limiting | envoyproxy/ratelimit | `master` |
+| Rate limit backend | Redis | `7-alpine` |
 | Identity provider | Keycloak | 26.2 |
 | Bundle storage | MinIO | `latest` |
 | Applications | Spring Boot | 4.1.0 |
@@ -229,23 +258,28 @@ curl -s -X POST http://keycloak.k8s.orb.local/realms/dev/protocol/openid-connect
 ```
 .
 ├── Makefile
+├── .github/workflows/                # CI: build & push each app's image to GHCR on change
+├── .keycloak/
+│   └── realm-export.json             # Dev realm (clients, scopes, roles, users)
 ├── apps/
 │   ├── bin-checker-service/
-│   │   ├── infra/kubernetes/        # Deployment, Service, AuthorizationPolicy, mTLS
+│   │   ├── infra/kubernetes/         # Deployment, Service, AuthorizationPolicy, mTLS,
+│   │   │                             # EnvoyFilter (rate limit)
 │   │   └── http-client.rest
 │   └── tokenization-service/
-│       ├── infra/kubernetes/        # Deployment, Service, AuthorizationPolicy, mTLS
+│       ├── infra/kubernetes/         # Deployment, Service, AuthorizationPolicy, mTLS,
+│       │                             # EnvoyFilter (rate limit)
 │       ├── policy/
-│       │   ├── policy.rego          # OPA policy (scope + role enforcement)
+│       │   ├── policy.rego           # OPA policy (scope + role enforcement)
 │       │   └── .manifest
 │       └── http-client.rest
 └── infra/
-    ├── keycloak/
-    │   └── realm-export.json        # Dev realm (clients, scopes, roles, users)
     └── kubernetes/
-        ├── istio/                   # IstioOperator (ext_authz registration), Gateway
+        ├── istio/                    # IstioOperator (ext_authz registration), Gateway
         ├── keycloak/
         ├── minio/
         ├── observability/
-        └── opa/                     # OPA deployment, config (bundle polling, gRPC)
+        ├── opa/                      # OPA deployment, config (bundle polling, gRPC)
+        ├── redis/                    # Shared Redis backend for rate limiting
+        └── ratelimit/                # envoyproxy/ratelimit service (one domain per app)
 ```

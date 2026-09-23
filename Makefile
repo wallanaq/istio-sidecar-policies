@@ -7,7 +7,7 @@ ISTIO_VERSION := $(shell istioctl version 2>/dev/null | awk '/client version/{pr
 ISTIO_ADDONS  := https://raw.githubusercontent.com/istio/istio/$(ISTIO_VERSION)/samples/addons
 REGISTRY      := ghcr.io/wallanaq
 
-.PHONY: infra kubernetes istio keycloak observability minio opa clean
+.PHONY: infra kubernetes istio keycloak observability minio opa redis ratelimit clean
 
 kubernetes:
 	@echo "==> [1/3] Starting the Kubernetes cluster managed by OrbStack..."
@@ -66,7 +66,7 @@ minio:
 	kubectl rollout status deployment/minio -n minio --timeout=120s
 	@echo "==> [3/3] Creating opa-bundles bucket..."
 	kubectl run minio-setup \
-		--image=minio/mc:latest \
+		--image=quay.io/minio/mc:latest \
 		--namespace=minio \
 		--rm --attach --restart=Never --command \
 		--overrides='{"metadata":{"annotations":{"sidecar.istio.io/inject":"false"}}}' \
@@ -81,7 +81,19 @@ opa:
 	@echo "==> [2/2] Waiting for OPA to be ready..."
 	kubectl rollout status deployment/opa -n opa --timeout=120s
 
-infra: kubernetes istio keycloak minio opa
+redis:
+	@echo "==> [1/2] Applying Redis manifests..."
+	kubectl apply -k infra/kubernetes/redis
+	@echo "==> [2/2] Waiting for Redis to be ready..."
+	kubectl rollout status deployment/redis -n redis --timeout=120s
+
+ratelimit: redis
+	@echo "==> [1/2] Applying ratelimit manifests..."
+	kubectl apply -k infra/kubernetes/ratelimit
+	@echo "==> [2/2] Waiting for ratelimit to be ready..."
+	kubectl rollout status deployment/ratelimit -n ratelimit --timeout=120s
+
+infra: kubernetes istio keycloak minio opa redis ratelimit
 
 clean:
 	@echo "==> Resetting OrbStack Kubernetes cluster..."
@@ -155,7 +167,7 @@ publish-policies: build-policies
 	docker run --rm \
 		--entrypoint sh \
 		-v /tmp/tokenization-bundle.tar.gz:/bundle.tar.gz:ro \
-		minio/mc:latest \
+		quay.io/minio/mc:latest \
 		-c 'mc alias set local http://minio-api.k8s.orb.local minioadmin minioadmin && mc cp /bundle.tar.gz local/opa-bundles/tokenization-service/bundle.tar.gz'
 	@echo ""
 	@echo "    Bundle publicado → s3://opa-bundles/tokenization-service/bundle.tar.gz"

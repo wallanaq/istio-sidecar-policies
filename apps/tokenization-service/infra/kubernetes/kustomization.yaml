@@ -9,3 +9,4 @@ resources:
   - requestauthentication.yaml
   - authorizationpolicy.yaml
   - peerauthentication.yaml
+  - envoyfilter-ratelimit.yaml
