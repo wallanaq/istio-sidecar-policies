@@ -1,0 +1,16 @@
+apiVersion: networking.istio.io/v1beta1
+kind: VirtualService
+metadata:
+  name: floci-api
+  namespace: floci
+spec:
+  hosts:
+    - floci.k8s.orb.local
+  gateways:
+    - istio-system/istio-gateway
+  http:
+    - route:
+        - destination:
+            host: floci
+            port:
+              number: 4566

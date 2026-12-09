@@ -21,6 +21,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Set up QEMU (cross-build linux/arm64 on the amd64 runner)
+        uses: docker/setup-qemu-action@v3
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -37,6 +40,7 @@ jobs:
           context: .
           file: ${{ inputs.dockerfile }}
           push: true
+          platforms: linux/amd64,linux/arm64
           tags: ghcr.io/wallanaq/${{ inputs.app-name }}:latest
           cache-from: type=gha,scope=${{ inputs.app-name }}
           cache-to: type=gha,mode=max,scope=${{ inputs.app-name }}

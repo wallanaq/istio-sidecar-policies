@@ -23,6 +23,15 @@ spec:
             - --config-file=/config/config.yaml
             - --log-level=info
             - --log-format=json-pretty
+          env:
+            # Credentials/region used to SigV4-sign the bundle download from
+            # Floci (any non-empty values work; see configmap s3_signing).
+            - name: AWS_ACCESS_KEY_ID
+              value: test
+            - name: AWS_SECRET_ACCESS_KEY
+              value: test
+            - name: AWS_REGION
+              value: us-east-1
           ports:
             - name: grpc
               containerPort: 9191

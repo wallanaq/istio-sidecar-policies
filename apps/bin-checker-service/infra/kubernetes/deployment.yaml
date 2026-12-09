@@ -16,8 +16,8 @@ spec:
       serviceAccountName: bin-checker-service
       containers:
         - name: bin-checker-service
-          image: local/apps/bin-checker-service:latest
-          imagePullPolicy: IfNotPresent
+          image: ghcr.io/wallanaq/bin-checker-service:latest
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8080

@@ -16,8 +16,8 @@ spec:
       serviceAccountName: tokenization-service
       containers:
         - name: tokenization-service
-          image: local/apps/tokenization-service:latest
-          imagePullPolicy: IfNotPresent
+          image: ghcr.io/wallanaq/tokenization-service:latest
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8080

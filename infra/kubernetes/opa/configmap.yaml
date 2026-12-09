@@ -6,12 +6,16 @@ metadata:
 data:
   config.yaml: |
     services:
-      minio:
-        url: http://minio.minio.svc.cluster.local:9000
+      s3:
+        # Floci (AWS S3 emulator). Path-style URL: <url>/<bucket>/<key>.
+        url: http://floci.floci.svc.cluster.local:4566
+        credentials:
+          s3_signing:
+            environment_credentials: {}
 
     bundles:
       tokenization_service:
-        service: minio
+        service: s3
         resource: /opa-bundles/tokenization-service/bundle.tar.gz
         polling:
           min_delay_seconds: 30

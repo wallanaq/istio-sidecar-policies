@@ -7,7 +7,14 @@ ISTIO_VERSION := $(shell istioctl version 2>/dev/null | awk '/client version/{pr
 ISTIO_ADDONS  := https://raw.githubusercontent.com/istio/istio/$(ISTIO_VERSION)/samples/addons
 REGISTRY      := ghcr.io/wallanaq
 
-.PHONY: infra kubernetes istio keycloak observability minio opa redis ratelimit clean
+# Floci accepts any non-empty credentials; OPA signs its bundle requests with the same values
+# (see infra/kubernetes/opa/deployment.yaml).
+AWS_CLI_IMAGE := amazon/aws-cli:latest
+S3_ACCESS_KEY := test
+S3_SECRET_KEY := test
+S3_REGION     := us-east-1
+
+.PHONY: infra kubernetes istio keycloak observability floci opa redis ratelimit clean
 
 kubernetes:
 	@echo "==> [1/3] Starting the Kubernetes cluster managed by OrbStack..."
@@ -59,21 +66,21 @@ observability:
 	@echo "    Prometheus → http://prometheus.k8s.orb.local"
 	@echo "    Jaeger     → http://jaeger.k8s.orb.local"
 
-minio:
-	@echo "==> [1/3] Applying MinIO manifests..."
-	kubectl apply -k infra/kubernetes/minio
-	@echo "==> [2/3] Waiting for MinIO to be ready..."
-	kubectl rollout status deployment/minio -n minio --timeout=120s
+floci:
+	@echo "==> [1/3] Applying Floci (S3 emulator) manifests..."
+	kubectl apply -k infra/kubernetes/floci
+	@echo "==> [2/3] Waiting for Floci to be ready..."
+	kubectl rollout status deployment/floci -n floci --timeout=120s
 	@echo "==> [3/3] Creating opa-bundles bucket..."
-	kubectl run minio-setup \
-		--image=quay.io/minio/mc:latest \
-		--namespace=minio \
-		--rm --attach --restart=Never --command \
+	kubectl run floci-setup \
+		--image=$(AWS_CLI_IMAGE) \
+		--namespace=floci \
+		--rm --attach --restart=Never \
+		--env=AWS_ACCESS_KEY_ID=$(S3_ACCESS_KEY) --env=AWS_SECRET_ACCESS_KEY=$(S3_SECRET_KEY) --env=AWS_DEFAULT_REGION=$(S3_REGION) \
 		--overrides='{"metadata":{"annotations":{"sidecar.istio.io/inject":"false"}}}' \
-		-- sh -c 'mc alias set local http://minio:9000 minioadmin minioadmin && mc mb local/opa-bundles --ignore-existing && mc version enable local/opa-bundles && mc anonymous set download local/opa-bundles'
+		--command -- sh -c 'aws --endpoint-url http://floci.floci.svc.cluster.local:4566 s3api head-bucket --bucket opa-bundles 2>/dev/null || aws --endpoint-url http://floci.floci.svc.cluster.local:4566 s3 mb s3://opa-bundles'
 	@echo ""
-	@echo "    API     → http://minio-api.k8s.orb.local"
-	@echo "    Console → http://minio.k8s.orb.local (minioadmin / minioadmin)"
+	@echo "    S3 API → http://floci.k8s.orb.local (any non-empty credentials, region $(S3_REGION))"
 
 opa:
 	@echo "==> [1/2] Applying OPA manifests..."
@@ -93,7 +100,7 @@ ratelimit: redis
 	@echo "==> [2/2] Waiting for ratelimit to be ready..."
 	kubectl rollout status deployment/ratelimit -n ratelimit --timeout=120s
 
-infra: kubernetes istio keycloak minio opa redis ratelimit
+infra: kubernetes istio keycloak floci opa redis ratelimit
 
 clean:
 	@echo "==> Resetting OrbStack Kubernetes cluster..."
@@ -116,10 +123,11 @@ push-bin-checker-service: bin-checker-service
 	docker tag local/apps/bin-checker-service:latest $(REGISTRY)/bin-checker-service:latest
 	docker push $(REGISTRY)/bin-checker-service:latest
 
-deploy-bin-checker-service: bin-checker-service
+deploy-bin-checker-service:
 	@echo "==> [1/2] Applying bin-checker-service manifests..."
 	kubectl apply -k apps/bin-checker-service/infra/kubernetes
-	@echo "==> [2/2] Waiting for bin-checker-service to be ready..."
+	@echo "==> [2/2] Restarting to pull $(REGISTRY)/bin-checker-service:latest and waiting for it to be ready..."
+	kubectl rollout restart deployment/bin-checker-service -n bin-checker-service
 	kubectl rollout status deployment/bin-checker-service -n bin-checker-service --timeout=120s
 	@echo "    Done — http://bin-checker-service.k8s.orb.local"
 
@@ -134,16 +142,17 @@ push-tokenization-service: tokenization-service
 	docker tag local/apps/tokenization-service:latest $(REGISTRY)/tokenization-service:latest
 	docker push $(REGISTRY)/tokenization-service:latest
 
-deploy-tokenization-service: tokenization-service
+deploy-tokenization-service:
 	@echo "==> [1/2] Applying tokenization-service manifests..."
 	kubectl apply -k apps/tokenization-service/infra/kubernetes
-	@echo "==> [2/2] Waiting for tokenization-service to be ready..."
+	@echo "==> [2/2] Restarting to pull $(REGISTRY)/tokenization-service:latest and waiting for it to be ready..."
+	kubectl rollout restart deployment/tokenization-service -n tokenization-service
 	kubectl rollout status deployment/tokenization-service -n tokenization-service --timeout=120s
 	@echo "    Done — http://tokenization-service.k8s.orb.local"
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Policies
-# Builds and publishes OPA policy bundles to MinIO.
+# Builds and publishes OPA policy bundles to Floci (S3).
 # No local tooling required — uses ephemeral Docker containers.
 # Usage: make build-policies | make publish-policies
 # ─────────────────────────────────────────────────────────────────────────────
@@ -163,11 +172,12 @@ build-policies:
 		build -b /src -o /out/tokenization-bundle.tar.gz
 
 publish-policies: build-policies
-	@echo "==> [1/1] Uploading bundle to MinIO..."
+	@echo "==> [1/1] Uploading bundle to Floci (S3)..."
 	docker run --rm \
-		--entrypoint sh \
+		-e AWS_ACCESS_KEY_ID=$(S3_ACCESS_KEY) -e AWS_SECRET_ACCESS_KEY=$(S3_SECRET_KEY) -e AWS_DEFAULT_REGION=$(S3_REGION) \
 		-v /tmp/tokenization-bundle.tar.gz:/bundle.tar.gz:ro \
-		quay.io/minio/mc:latest \
-		-c 'mc alias set local http://minio-api.k8s.orb.local minioadmin minioadmin && mc cp /bundle.tar.gz local/opa-bundles/tokenization-service/bundle.tar.gz'
+		$(AWS_CLI_IMAGE) \
+		--endpoint-url http://floci.k8s.orb.local \
+		s3 cp /bundle.tar.gz s3://opa-bundles/tokenization-service/bundle.tar.gz
 	@echo ""
 	@echo "    Bundle publicado → s3://opa-bundles/tokenization-service/bundle.tar.gz"

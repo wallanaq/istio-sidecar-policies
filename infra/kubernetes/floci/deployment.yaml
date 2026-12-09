@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: floci
+  namespace: floci
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: floci
+  template:
+    metadata:
+      labels:
+        app: floci
+    spec:
+      # Without this, kubelet injects FLOCI_PORT=tcp://<ip>:4566 (from the
+      # Service named "floci"), which Quarkus reads as the floci.port config
+      # property and refuses to boot.
+      enableServiceLinks: false
+      containers:
+        - name: floci
+          image: floci/floci:2.6.0
+          env:
+            # Ephemeral on purpose (same behavior MinIO had here, which had no
+            # volume): after a pod restart `make floci publish-policies` again.
+            - name: FLOCI_STORAGE_MODE
+              value: memory
+            # The console starts a sidecar *Docker* container, which makes no
+            # sense inside a pod.
+            - name: FLOCI_SERVICES_UI_ENABLED
+              value: "false"
+          ports:
+            - name: api
+              containerPort: 4566
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          readinessProbe:
+            tcpSocket:
+              port: 4566
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 4566
+            initialDelaySeconds: 10
+            periodSeconds: 15
